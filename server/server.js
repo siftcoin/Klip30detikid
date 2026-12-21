@@ -33,11 +33,7 @@ async function transcribeChunk(key, mp3Path) {
   const r = await fetch(OR + '/audio/transcriptions', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: 'openai/whisper-1',
-      input_audio: { data, format: 'mp3' },
-      language: 'id'
-    })
+    body: JSON.stringify({ model: 'openai/whisper-1', input_audio: { data, format: 'mp3' }, language: 'id' })
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error?.message || 'Transkrip gagal');
@@ -63,10 +59,9 @@ function assTime(s) {
 async function processJob(job, key, model, rules, brief) {
   const set = (status, progress) => { job.status = status; job.progress = progress; };
   try {
-    const videos = job.files.filter(f => /\.(mp4|mov|mkv|webm|m4v)$/i.test(f.originalname) || f.mimetype.startsWith('video/'));
+    const videos = job.files.filter(f => /\.(mp4|mov|mkv|webm|m4v)$/i.test(f.originalname) || (f.mimetype || '').startsWith('video/'));
     if (!videos.length) throw new Error('Tidak ada file video di materi');
 
-    // 1. Transkrip semua video, dipotong per 15 detik biar ada cap waktunya
     const chunks = [];
     for (let vi = 0; vi < videos.length; vi++) {
       const info = await probe(videos[vi].path);
@@ -75,8 +70,7 @@ async function processJob(job, key, model, rules, brief) {
       for (let t = 0; t < info.duration; t += 15) {
         set(`Transkrip video ${vi + 1}/${videos.length} di detik ${Math.round(t)}`, 10 + Math.round(40 * vi / videos.length));
         const mp3 = path.join(job.dir, `a_${vi}_${t}.mp3`);
-        await ff(['-ss', String(t), '-t', '15', '-i', videos[vi].path,
-          '-vn', '-ac', '1', '-ar', '16000', '-b:a', '32k', mp3]);
+        await ff(['-ss', String(t), '-t', '15', '-i', videos[vi].path, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '32k', mp3]);
         const text = await transcribeChunk(key, mp3);
         fs.unlinkSync(mp3);
         if (text) chunks.push({ file: vi, start: t, end: Math.min(t + 15, info.duration), text });
@@ -84,7 +78,6 @@ async function processJob(job, key, model, rules, brief) {
     }
     if (!chunks.length) throw new Error('Tidak ada suara yang bisa ditranskrip dari materi');
 
-    // 2. AI memilih potongan sesuai brief
     set('AI memilih potongan terbaik sesuai brief', 55);
     const minD = rules.minDuration || 15, maxD = rules.maxDuration || 120;
     const target = Math.min(Math.max(30, minD), maxD);
@@ -102,7 +95,6 @@ async function processJob(job, key, model, rules, brief) {
     const total = segs.reduce((a, s) => a + (s.end - s.start), 0);
     if (total < minD || total > maxD) throw new Error(`Durasi pilihan AI ${Math.round(total)} detik, di luar aturan ${minD}-${maxD}`);
 
-    // 3. Subtitle dari transkrip yang kepakai
     let offset = 0;
     const lines = [];
     for (const s of segs) {
@@ -121,7 +113,6 @@ async function processJob(job, key, model, rules, brief) {
       `[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n` +
       lines.join('\n'));
 
-    // 4. Render: potong, jadiin 9:16, gabung, bakar subtitle
     set('Memotong dan merender video', 70);
     const inputs = [], filters = [];
     segs.forEach((s, i) => {
@@ -130,8 +121,7 @@ async function processJob(job, key, model, rules, brief) {
       if (videos[s.file].info.hasAudio) filters.push(`[${i}:a]aresample=48000,pan=stereo|c0=c0|c1=c0[a${i}]`);
       else filters.push(`anullsrc=channel_layout=stereo:sample_rate=48000,atrim=0:${s.end - s.start}[a${i}]`);
     });
-    const concatIn = segs.map((_, i) => `[v${i}][a${i}]`).join('');
-    filters.push(`${concatIn}concat=n=${segs.length}:v=1:a=1[vout][aout]`);
+    filters.push(`${segs.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${segs.length}:v=1:a=1[vout][aout]`);
     filters.push(`[vout]ass=${ass}[vfinal]`);
 
     job.output = path.join(job.dir, 'hasil.mp4');
@@ -156,19 +146,50 @@ async function processJob(job, key, model, rules, brief) {
   }
 }
 
+function newJob(files) {
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const dir = path.join('/tmp/jobs', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const job = { id, dir, files: files || [], status: 'Upload', progress: 0, done: false };
+  jobs.set(id, job);
+  return job;
+}
+
+// Upload bertahap per potongan kecil
+app.post('/jobs/init', (req, res) => res.json({ id: newJob().id }));
+
+app.post('/jobs/:id/chunk', express.raw({ type: '*/*', limit: '8mb' }), (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Job tidak ditemukan' });
+  const i = parseInt(req.query.file || '0', 10);
+  const dest = path.join(job.dir, 'file_' + i);
+  if (req.query.first === '1' && fs.existsSync(dest)) fs.unlinkSync(dest);
+  fs.appendFileSync(dest, req.body);
+  res.json({ ok: true, size: fs.statSync(dest).size });
+});
+
+app.post('/jobs/:id/start', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Job tidak ditemukan' });
+  const key = req.headers['x-openrouter-key'];
+  if (!key) return res.status(400).json({ error: 'API key kosong' });
+  job.files = (req.body.files || []).map((f, i) => ({
+    path: path.join(job.dir, 'file_' + i), originalname: f.name, mimetype: f.type
+  }));
+  job.status = 'Mulai';
+  processJob(job, key, req.body.model, req.body.rules || {}, req.body.brief || '');
+  res.json({ ok: true });
+});
+
 app.post('/jobs', upload.array('files', 30), (req, res) => {
   const key = req.headers['x-openrouter-key'];
   if (!key) return res.status(400).json({ error: 'API key kosong' });
   if (!req.files?.length) return res.status(400).json({ error: 'Materi kosong' });
-  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-  const dir = path.join('/tmp/jobs', id);
-  fs.mkdirSync(dir, { recursive: true });
-  const job = { id, dir, files: req.files, status: 'Mulai', progress: 0, done: false };
-  jobs.set(id, job);
+  const job = newJob(req.files);
   let rules = {};
   try { rules = JSON.parse(req.body.rules || '{}'); } catch (e) {}
   processJob(job, key, req.body.model, rules, req.body.brief || '');
-  res.json({ id });
+  res.json({ id: job.id });
 });
 
 app.get('/jobs/:id', (req, res) => {
