@@ -18,11 +18,13 @@
   textarea{min-height:150px;resize:vertical}
   button{width:100%;border:0;border-radius:14px;padding:16px;font-size:16px;font-weight:800;background:#f5c518;color:#111;cursor:pointer}
   button:disabled{opacity:.45}
+  .btn{display:none;text-align:center;text-decoration:none;border-radius:14px;padding:16px;font-weight:800}
   .ghost{background:#232936;color:#f2f3f5;margin-top:10px}
   #status{white-space:pre-wrap;line-height:1.6;font-size:14px}
   #rules{font-size:14px;line-height:1.8;display:none;margin-top:10px}
   .list{font-size:13px;line-height:1.7;margin-top:10px}
   .file{display:flex;justify-content:space-between;gap:10px;background:#0f1115;border:1px solid #262c38;border-radius:10px;padding:8px 10px;margin-bottom:6px}
+  .file span{overflow-wrap:anywhere}
   .file button{width:auto;padding:2px 10px;font-size:12px;border-radius:8px;background:#2a2027;color:#ff8fa3}
   .thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
   .thumbs img{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid #303847}
@@ -39,7 +41,7 @@
     <span class="step">SEKALI AJA</span>
     <label>API Key OpenRouter</label>
     <input id="apiKey" type="password" placeholder="sk-or-v1-..." autocomplete="off">
-    <div class="hint">Disimpan cuma di browser HP ini.</div>
+    <div class="hint">Disimpan di browser HP ini, dan dikirim ke server app saat dipakai.</div>
     <button class="ghost" id="saveKey" type="button">Simpan dan Cek Saldo</button>
     <div class="hint" id="keyStatus"></div>
     <label style="margin-top:14px">Model AI</label>
@@ -89,9 +91,7 @@
     <label style="margin-top:14px">Caption siap copy</label>
     <textarea id="caption" placeholder="Caption dan hashtag sesuai brief muncul di sini."></textarea>
     <button class="ghost" id="copyCaption" type="button">Copy Caption</button>
-    <a id="download" href="#" download="klip30detik.mp4" style="display:none;text-decoration:none">
-      <button class="ghost" type="button">Download Video</button>
-    </a>
+    <a id="download" class="btn ghost" download="klip30detik.mp4">Download Video</a>
   </div>
 </div>
 
@@ -104,6 +104,10 @@ let rules = null;
 let briefMateri = [];
 let materi = [];
 
+// Semua teks dari luar wajib lewat sini sebelum masuk innerHTML
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const gabung = (a, pemisah) => esc([].concat(a || []).join(pemisah));
+
 function authHeaders(){ return {'x-openrouter-key': keyInput.value.trim()}; }
 function icon(f){
   if(f.type.startsWith('video/')) return '🎬';
@@ -115,20 +119,25 @@ function icon(f){
 }
 function renderList(el, arr, fn){
   $(el).innerHTML = arr.map((f,i) =>
-    `<div class="file"><span>${icon(f)} ${f.name} (${(f.size/1048576).toFixed(1)} MB)</span>
+    `<div class="file"><span>${icon(f)} ${esc(f.name)} (${(f.size/1048576).toFixed(1)} MB)</span>
      <button type="button" onclick="${fn}(${i})">Hapus</button></div>`).join('');
 }
-function hapusBrief(i){ briefMateri.splice(i,1); renderBrief(); }
+function resetRules(){
+  rules = null;
+  $('rules').style.display = 'none';
+}
+function hapusBrief(i){ briefMateri.splice(i,1); resetRules(); renderBrief(); }
 function hapus(i){ materi.splice(i,1); renderList('fileList', materi, 'hapus'); }
 function renderBrief(){
   renderList('briefList', briefMateri, 'hapusBrief');
   $('briefThumbs').innerHTML = briefMateri
     .filter(f => f.type.startsWith('image/'))
-    .map(f => `<img src="${URL.createObjectURL(f)}">`).join('');
+    .map(f => `<img src="${URL.createObjectURL(f)}" alt="">`).join('');
 }
+$('brief').oninput = resetRules;
 $('briefFiles').onchange = e => {
   briefMateri = briefMateri.concat([...e.target.files]);
-  e.target.value = ''; renderBrief();
+  e.target.value = ''; resetRules(); renderBrief();
 };
 $('files').onchange = e => {
   materi = materi.concat([...e.target.files]);
@@ -155,10 +164,11 @@ async function loadModels(){
   try{
     const r = await fetch('/api/models', {headers: authHeaders()});
     const data = await r.json();
+    if(!r.ok) throw new Error(data.error);
     $('model').innerHTML = data.models.map(m =>
-      `<option value="${m.id}">${m.name}</option>`).join('');
+      `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
     if(data.defaultModel) $('model').value = data.defaultModel;
-  }catch(e){ $('model').innerHTML = '<option value="">Model dimuat server saat proses</option>'; }
+  }catch(e){ $('model').innerHTML = '<option value="">Daftar model gagal dimuat, cek key atau server</option>'; }
 }
 loadModels();
 
@@ -184,21 +194,36 @@ $('readBrief').onclick = async () => {
     $('rules').style.display = 'block';
     $('rules').innerHTML =
       `<b>Aturan yang AI tangkap:</b><br>` +
-      `Durasi: ${rules.minDuration}-${rules.maxDuration} detik<br>` +
-      `Wajib ada: ${(rules.required||[]).join(', ') || '-'}<br>` +
-      `Dilarang: ${(rules.forbidden||[]).join(', ') || '-'}<br>` +
-      `Hashtag: ${(rules.hashtags||[]).join(' ') || '-'}<br>` +
-      `Materi yang dibutuhkan: ${(rules.materialsNeeded||[]).join(', ') || 'video utama'}`;
+      `Durasi: ${esc(rules.minDuration)}-${esc(rules.maxDuration)} detik<br>` +
+      `Wajib ada: ${gabung(rules.required, ', ') || '-'}<br>` +
+      `Dilarang: ${gabung(rules.forbidden, ', ') || '-'}<br>` +
+      `Hashtag: ${gabung(rules.hashtags, ' ') || '-'}<br>` +
+      `Materi yang dibutuhkan: ${gabung(rules.materialsNeeded, ', ') || 'video utama'}`;
     statusEl.textContent = 'Brief kebaca. Sekarang masukin semua materinya.';
   }catch(e){ statusEl.textContent = 'Error: ' + e.message; }
   $('readBrief').disabled = false;
 };
 
 $('copyCaption').onclick = async () => {
-  await navigator.clipboard.writeText($('caption').value);
+  try{
+    await navigator.clipboard.writeText($('caption').value);
+  }catch(e){
+    $('caption').select();
+    if(!document.execCommand('copy')) return alert('Gagal copy. Salin manual teks yang sudah dipilih.');
+  }
   $('copyCaption').textContent = 'Caption Tercopy';
   setTimeout(()=> $('copyCaption').textContent = 'Copy Caption', 1500);
 };
+
+function resetHasil(){
+  $('preview').removeAttribute('src');
+  $('preview').load();
+  $('preview').style.display = 'none';
+  $('download').removeAttribute('href');
+  $('download').style.display = 'none';
+  $('caption').value = '';
+  $('checks').innerHTML = '';
+}
 
 $('run').onclick = async () => {
   if(!keyInput.value.trim()) return alert('Isi API key dulu.');
@@ -207,6 +232,7 @@ $('run').onclick = async () => {
   if(!materi.length) return alert('Masukin materi dulu di Langkah 2, jenis apa pun boleh.');
 
   $('run').disabled = true;
+  resetHasil();
   statusEl.textContent = 'Upload brief dan ' + materi.length + ' materi, AI memilah dan mencari potongan sesuai brief...';
 
   const form = briefForm();
@@ -226,15 +252,20 @@ $('run').onclick = async () => {
 
 async function poll(id){
   try{
-    const r = await fetch('/api/jobs/' + id, {headers: authHeaders()});
+    const r = await fetch('/api/jobs/' + encodeURIComponent(id), {headers: authHeaders()});
     const job = await r.json();
+    if(!r.ok){
+      statusEl.textContent = 'Error: ' + (job.error || r.status);
+      $('run').disabled = false;
+      return;
+    }
     statusEl.textContent = job.message || job.status;
     if(job.status === 'done'){
       $('preview').src = job.videoUrl;
       $('preview').style.display = 'block';
       $('caption').value = job.caption || '';
       $('checks').innerHTML = (job.checks || []).map(c =>
-        `${c.ok ? '✅' : '❌'} ${c.label}`).join('<br>');
+        `${c.ok ? '✅' : '❌'} ${esc(c.label)}`).join('<br>');
       $('download').href = job.videoUrl;
       $('download').style.display = 'block';
       $('run').disabled = false;
