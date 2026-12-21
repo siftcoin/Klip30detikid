@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Klip30Detik AI Clipper</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,sans-serif;background:#0f1115;color:#f2f3f5}
+  .wrap{max-width:720px;margin:0 auto;padding:20px 16px 48px}
+  h1{font-size:26px;margin:8px 0 4px}
+  .sub{color:#9aa3b2;margin:0 0 20px;font-size:14px;line-height:1.5}
+  .card{background:#171b22;border:1px solid #262c38;border-radius:16px;padding:16px;margin-bottom:14px}
+  .step{display:inline-block;background:#f5c518;color:#111;font-weight:800;border-radius:999px;padding:2px 10px;font-size:12px;margin-bottom:8px}
+  label{display:block;font-weight:700;margin:0 0 8px;font-size:15px}
+  .hint{color:#9aa3b2;font-size:12px;margin-top:6px;line-height:1.5}
+  input,textarea,select{width:100%;background:#0f1115;color:#f2f3f5;border:1px solid #303847;border-radius:12px;padding:12px;font-size:15px}
+  textarea{min-height:150px;resize:vertical}
+  button{width:100%;border:0;border-radius:14px;padding:16px;font-size:16px;font-weight:800;background:#f5c518;color:#111;cursor:pointer}
+  button:disabled{opacity:.45}
+  .ghost{background:#232936;color:#f2f3f5;margin-top:10px}
+  #status{white-space:pre-wrap;line-height:1.6;font-size:14px}
+  #rules{font-size:14px;line-height:1.8;display:none;margin-top:10px}
+  .list{font-size:13px;line-height:1.7;margin-top:10px}
+  .file{display:flex;justify-content:space-between;gap:10px;background:#0f1115;border:1px solid #262c38;border-radius:10px;padding:8px 10px;margin-bottom:6px}
+  .file button{width:auto;padding:2px 10px;font-size:12px;border-radius:8px;background:#2a2027;color:#ff8fa3}
+  .thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .thumbs img{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid #303847}
+  video{width:100%;border-radius:14px;background:#000;display:none}
+  .check{font-size:14px;line-height:1.9}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Klip30Detik AI</h1>
+  <p class="sub">Alurnya: masukin brief bentuk apa pun, AI baca aturannya, masukin semua materi, tap bikin, jadi.</p>
+
+  <div class="card">
+    <span class="step">SEKALI AJA</span>
+    <label>API Key OpenRouter</label>
+    <input id="apiKey" type="password" placeholder="sk-or-v1-..." autocomplete="off">
+    <div class="hint">Disimpan cuma di browser HP ini.</div>
+    <button class="ghost" id="saveKey" type="button">Simpan dan Cek Saldo</button>
+    <div class="hint" id="keyStatus"></div>
+    <label style="margin-top:14px">Model AI</label>
+    <select id="model"><option value="">Isi API key dulu...</option></select>
+    <div class="hint">Diambil langsung dari OpenRouter, selalu yang terupdate. Buat baca brief gambar, server otomatis pakai model vision.</div>
+  </div>
+
+  <div class="card">
+    <span class="step">LANGKAH 1</span>
+    <label>Brief campaign, bentuk apa pun</label>
+    <textarea id="brief" placeholder="Paste teks brief di sini, kalau brief-nya teks."></textarea>
+    <label style="margin-top:14px">Atau upload brief-nya</label>
+    <input id="briefFiles" type="file" multiple>
+    <div class="hint">
+      Screenshot brief, foto, video penjelasan brief, PDF, file teks, ZIP, semua boleh.
+      Bisa digabung sama teks di atas juga. AI yang baca semuanya jadi satu aturan.
+    </div>
+    <div class="thumbs" id="briefThumbs"></div>
+    <div class="list" id="briefList"></div>
+    <button class="ghost" id="readBrief" type="button">AI Baca Brief</button>
+    <div id="rules"></div>
+  </div>
+
+  <div class="card">
+    <span class="step">LANGKAH 2</span>
+    <label>Masukin semua materi</label>
+    <input id="files" type="file" multiple>
+    <div class="hint">
+      Bebas, gak dibatasi jenisnya dan bisa banyak sekaligus:
+      video, foto, logo PNG, audio, PDF, teks, sampai ZIP.
+      Server yang memilah mana yang dipotong, ditempel, atau dibaca AI.
+    </div>
+    <div class="list" id="fileList"></div>
+  </div>
+
+  <button id="run">LANGKAH 3: Clip dan Bikin Jadi</button>
+
+  <div class="card" style="margin-top:14px">
+    <label>Proses</label>
+    <div id="status">Belum mulai. Masukin brief dulu, teks atau gambar atau video.</div>
+  </div>
+
+  <div class="card">
+    <label>Hasil jadi</label>
+    <video id="preview" controls playsinline></video>
+    <div id="checks" class="check"></div>
+    <label style="margin-top:14px">Caption siap copy</label>
+    <textarea id="caption" placeholder="Caption dan hashtag sesuai brief muncul di sini."></textarea>
+    <button class="ghost" id="copyCaption" type="button">Copy Caption</button>
+    <a id="download" href="#" download="klip30detik.mp4" style="display:none;text-decoration:none">
+      <button class="ghost" type="button">Download Video</button>
+    </a>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const statusEl = $('status');
+const keyInput = $('apiKey');
+keyInput.value = localStorage.getItem('openrouter_key') || '';
+let rules = null;
+let briefMateri = [];
+let materi = [];
+
+function authHeaders(){ return {'x-openrouter-key': keyInput.value.trim()}; }
+function icon(f){
+  if(f.type.startsWith('video/')) return '🎬';
+  if(f.type.startsWith('image/')) return '🖼️';
+  if(f.type.startsWith('audio/')) return '🎙️';
+  if(f.name.toLowerCase().endsWith('.zip')) return '🗂️';
+  if(f.name.toLowerCase().endsWith('.pdf')) return '📄';
+  return '📎';
+}
+function renderList(el, arr, fn){
+  $(el).innerHTML = arr.map((f,i) =>
+    `<div class="file"><span>${icon(f)} ${f.name} (${(f.size/1048576).toFixed(1)} MB)</span>
+     <button type="button" onclick="${fn}(${i})">Hapus</button></div>`).join('');
+}
+function hapusBrief(i){ briefMateri.splice(i,1); renderBrief(); }
+function hapus(i){ materi.splice(i,1); renderList('fileList', materi, 'hapus'); }
+function renderBrief(){
+  renderList('briefList', briefMateri, 'hapusBrief');
+  $('briefThumbs').innerHTML = briefMateri
+    .filter(f => f.type.startsWith('image/'))
+    .map(f => `<img src="${URL.createObjectURL(f)}">`).join('');
+}
+$('briefFiles').onchange = e => {
+  briefMateri = briefMateri.concat([...e.target.files]);
+  e.target.value = ''; renderBrief();
+};
+$('files').onchange = e => {
+  materi = materi.concat([...e.target.files]);
+  e.target.value = ''; renderList('fileList', materi, 'hapus');
+};
+
+$('saveKey').onclick = async () => {
+  const key = keyInput.value.trim();
+  if(!key.startsWith('sk-or-')) return alert('Itu bukan API key OpenRouter.');
+  localStorage.setItem('openrouter_key', key);
+  $('keyStatus').textContent = 'Mengecek key...';
+  try{
+    const r = await fetch('/api/balance', {headers: authHeaders()});
+    const data = await r.json();
+    $('keyStatus').textContent = r.ok
+      ? 'Key aktif. Sisa saldo: $' + Number(data.balance).toFixed(2)
+      : 'Key ditolak: ' + (data.error || 'cek lagi key-nya');
+    if(r.ok) loadModels();
+  }catch(e){ $('keyStatus').textContent = 'Server belum jalan, key sudah tersimpan.'; }
+};
+
+async function loadModels(){
+  if(!keyInput.value.trim()) return;
+  try{
+    const r = await fetch('/api/models', {headers: authHeaders()});
+    const data = await r.json();
+    $('model').innerHTML = data.models.map(m =>
+      `<option value="${m.id}">${m.name}</option>`).join('');
+    if(data.defaultModel) $('model').value = data.defaultModel;
+  }catch(e){ $('model').innerHTML = '<option value="">Model dimuat server saat proses</option>'; }
+}
+loadModels();
+
+function briefForm(){
+  const form = new FormData();
+  form.append('brief', $('brief').value.trim());
+  briefMateri.forEach(f => form.append('briefFiles', f));
+  form.append('model', $('model').value);
+  return form;
+}
+
+$('readBrief').onclick = async () => {
+  if(!keyInput.value.trim()) return alert('Isi API key dulu.');
+  if($('brief').value.trim().length < 10 && !briefMateri.length)
+    return alert('Masukin brief dulu, teks atau gambar atau video.');
+  $('readBrief').disabled = true;
+  statusEl.textContent = 'AI membaca brief dari teks, gambar, dan video...';
+  try{
+    const r = await fetch('/api/brief', {method:'POST', headers: authHeaders(), body: briefForm()});
+    const data = await r.json();
+    if(!r.ok) throw new Error(data.error || 'Brief gagal dibaca.');
+    rules = data.rules;
+    $('rules').style.display = 'block';
+    $('rules').innerHTML =
+      `<b>Aturan yang AI tangkap:</b><br>` +
+      `Durasi: ${rules.minDuration}-${rules.maxDuration} detik<br>` +
+      `Wajib ada: ${(rules.required||[]).join(', ') || '-'}<br>` +
+      `Dilarang: ${(rules.forbidden||[]).join(', ') || '-'}<br>` +
+      `Hashtag: ${(rules.hashtags||[]).join(' ') || '-'}<br>` +
+      `Materi yang dibutuhkan: ${(rules.materialsNeeded||[]).join(', ') || 'video utama'}`;
+    statusEl.textContent = 'Brief kebaca. Sekarang masukin semua materinya.';
+  }catch(e){ statusEl.textContent = 'Error: ' + e.message; }
+  $('readBrief').disabled = false;
+};
+
+$('copyCaption').onclick = async () => {
+  await navigator.clipboard.writeText($('caption').value);
+  $('copyCaption').textContent = 'Caption Tercopy';
+  setTimeout(()=> $('copyCaption').textContent = 'Copy Caption', 1500);
+};
+
+$('run').onclick = async () => {
+  if(!keyInput.value.trim()) return alert('Isi API key dulu.');
+  if($('brief').value.trim().length < 10 && !briefMateri.length)
+    return alert('Masukin brief dulu di Langkah 1.');
+  if(!materi.length) return alert('Masukin materi dulu di Langkah 2, jenis apa pun boleh.');
+
+  $('run').disabled = true;
+  statusEl.textContent = 'Upload brief dan ' + materi.length + ' materi, AI memilah dan mencari potongan sesuai brief...';
+
+  const form = briefForm();
+  materi.forEach(f => form.append('files', f));
+  form.append('rules', JSON.stringify(rules || {}));
+
+  try{
+    const r = await fetch('/api/jobs', {method:'POST', body:form, headers: authHeaders()});
+    const job = await r.json();
+    if(!r.ok) throw new Error(job.error || 'Gagal membuat job.');
+    poll(job.id);
+  }catch(e){
+    statusEl.textContent = 'Error: ' + e.message;
+    $('run').disabled = false;
+  }
+};
+
+async function poll(id){
+  try{
+    const r = await fetch('/api/jobs/' + id, {headers: authHeaders()});
+    const job = await r.json();
+    statusEl.textContent = job.message || job.status;
+    if(job.status === 'done'){
+      $('preview').src = job.videoUrl;
+      $('preview').style.display = 'block';
+      $('caption').value = job.caption || '';
+      $('checks').innerHTML = (job.checks || []).map(c =>
+        `${c.ok ? '✅' : '❌'} ${c.label}`).join('<br>');
+      $('download').href = job.videoUrl;
+      $('download').style.display = 'block';
+      $('run').disabled = false;
+      return;
+    }
+    if(job.status === 'error'){ $('run').disabled = false; return; }
+    setTimeout(()=>poll(id), 3000);
+  }catch(e){
+    statusEl.textContent = 'Koneksi putus, mencoba lagi...';
+    setTimeout(()=>poll(id), 4000);
+  }
+}
+</script>
+</body>
+</html>
