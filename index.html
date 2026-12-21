@@ -41,12 +41,12 @@
     <span class="step">SEKALI AJA</span>
     <label>API Key OpenRouter</label>
     <input id="apiKey" type="password" placeholder="sk-or-v1-..." autocomplete="off">
-    <div class="hint">Disimpan di browser HP ini, dan dikirim ke server app saat dipakai.</div>
+    <div class="hint">Disimpan di browser HP ini, dan dikirim langsung ke OpenRouter saat dipakai.</div>
     <button class="ghost" id="saveKey" type="button">Simpan dan Cek Saldo</button>
     <div class="hint" id="keyStatus"></div>
     <label style="margin-top:14px">Model AI</label>
     <select id="model"><option value="">Isi API key dulu...</option></select>
-    <div class="hint">Diambil langsung dari OpenRouter, selalu yang terupdate. Buat baca brief gambar, server otomatis pakai model vision.</div>
+    <div class="hint">Diambil langsung dari OpenRouter, selalu yang terupdate. Default-nya model cepat terbaru yang bisa baca gambar.</div>
   </div>
 
   <div class="card">
@@ -56,8 +56,8 @@
     <label style="margin-top:14px">Atau upload brief-nya</label>
     <input id="briefFiles" type="file" multiple>
     <div class="hint">
-      Screenshot brief, foto, video penjelasan brief, PDF, file teks, ZIP, semua boleh.
-      Bisa digabung sama teks di atas juga. AI yang baca semuanya jadi satu aturan.
+      Screenshot brief, foto, file teks, semua boleh dan bisa digabung sama teks di atas.
+      Video dan PDF brief dibaca server di tahap berikutnya.
     </div>
     <div class="thumbs" id="briefThumbs"></div>
     <div class="list" id="briefList"></div>
@@ -72,7 +72,6 @@
     <div class="hint">
       Bebas, gak dibatasi jenisnya dan bisa banyak sekaligus:
       video, foto, logo PNG, audio, PDF, teks, sampai ZIP.
-      Server yang memilah mana yang dipotong, ditempel, atau dibaca AI.
     </div>
     <div class="list" id="fileList"></div>
   </div>
@@ -104,11 +103,13 @@ let rules = null;
 let briefMateri = [];
 let materi = [];
 
-// Semua teks dari luar wajib lewat sini sebelum masuk innerHTML
-const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const OR = 'https://openrouter.ai/api/v1';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const gabung = (a, pemisah) => esc([].concat(a || []).join(pemisah));
 
-function authHeaders(){ return {'x-openrouter-key': keyInput.value.trim()}; }
+function headers(){
+  return {'Authorization':'Bearer ' + keyInput.value.trim(), 'Content-Type':'application/json'};
+}
 function icon(f){
   if(f.type.startsWith('video/')) return '🎬';
   if(f.type.startsWith('image/')) return '🖼️';
@@ -122,10 +123,7 @@ function renderList(el, arr, fn){
     `<div class="file"><span>${icon(f)} ${esc(f.name)} (${(f.size/1048576).toFixed(1)} MB)</span>
      <button type="button" onclick="${fn}(${i})">Hapus</button></div>`).join('');
 }
-function resetRules(){
-  rules = null;
-  $('rules').style.display = 'none';
-}
+function resetRules(){ rules = null; $('rules').style.display = 'none'; }
 function hapusBrief(i){ briefMateri.splice(i,1); resetRules(); renderBrief(); }
 function hapus(i){ materi.splice(i,1); renderList('fileList', materi, 'hapus'); }
 function renderBrief(){
@@ -148,49 +146,77 @@ $('saveKey').onclick = async () => {
   const key = keyInput.value.trim();
   if(!key.startsWith('sk-or-')) return alert('Itu bukan API key OpenRouter.');
   localStorage.setItem('openrouter_key', key);
-  $('keyStatus').textContent = 'Mengecek key...';
+  $('keyStatus').textContent = 'Mengecek key ke OpenRouter...';
   try{
-    const r = await fetch('/api/balance', {headers: authHeaders()});
+    const r = await fetch(OR + '/auth/key', {headers: headers()});
     const data = await r.json();
-    $('keyStatus').textContent = r.ok
-      ? 'Key aktif. Sisa saldo: $' + Number(data.balance).toFixed(2)
-      : 'Key ditolak: ' + (data.error || 'cek lagi key-nya');
-    if(r.ok) loadModels();
-  }catch(e){ $('keyStatus').textContent = 'Server belum jalan, key sudah tersimpan.'; }
+    if(!r.ok) throw new Error(data.error?.message || 'Key ditolak');
+    const d = data.data || {};
+    $('keyStatus').textContent = 'Key aktif.' + (d.limit != null
+      ? ' Sisa limit: $' + (d.limit - (d.usage || 0)).toFixed(2)
+      : ' Pemakaian: $' + Number(d.usage || 0).toFixed(2));
+    loadModels();
+  }catch(e){ $('keyStatus').textContent = 'Gagal: ' + e.message; }
 };
 
 async function loadModels(){
   if(!keyInput.value.trim()) return;
   try{
-    const r = await fetch('/api/models', {headers: authHeaders()});
+    const r = await fetch(OR + '/models', {headers: headers()});
     const data = await r.json();
-    if(!r.ok) throw new Error(data.error);
-    $('model').innerHTML = data.models.map(m =>
+    if(!r.ok) throw new Error(data.error?.message || r.status);
+    const models = (data.data || [])
+      .filter(m => (m.architecture?.input_modalities || []).includes('text'))
+      .sort((a,b) => (b.created || 0) - (a.created || 0));
+    $('model').innerHTML = models.slice(0,80).map(m =>
       `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
-    if(data.defaultModel) $('model').value = data.defaultModel;
-  }catch(e){ $('model').innerHTML = '<option value="">Daftar model gagal dimuat, cek key atau server</option>'; }
+    const cepat = models.find(m => /flash|haiku|mini|lite/i.test(m.id) &&
+      (m.architecture?.input_modalities || []).includes('image'));
+    if(cepat) $('model').value = cepat.id;
+  }catch(e){
+    $('model').innerHTML = '<option value="">Daftar model gagal dimuat, cek key atau koneksi</option>';
+  }
 }
 loadModels();
 
-function briefForm(){
-  const form = new FormData();
-  form.append('brief', $('brief').value.trim());
-  briefMateri.forEach(f => form.append('briefFiles', f));
-  form.append('model', $('model').value);
-  return form;
+function fileToDataUrl(f){
+  return new Promise((res,rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = rej;
+    r.readAsDataURL(f);
+  });
 }
 
 $('readBrief').onclick = async () => {
   if(!keyInput.value.trim()) return alert('Isi API key dulu.');
+  if(!$('model').value) return alert('Modelnya belum termuat. Tap Simpan dan Cek Saldo dulu.');
   if($('brief').value.trim().length < 10 && !briefMateri.length)
     return alert('Masukin brief dulu, teks atau gambar atau video.');
   $('readBrief').disabled = true;
-  statusEl.textContent = 'AI membaca brief dari teks, gambar, dan video...';
+  statusEl.textContent = 'AI membaca brief...';
   try{
-    const r = await fetch('/api/brief', {method:'POST', headers: authHeaders(), body: briefForm()});
+    const content = [{type:'text', text:
+      'Baca brief campaign clipper ini dari teks dan gambar yang diberikan. ' +
+      'Balas HANYA JSON valid tanpa markdown, format: ' +
+      '{"minDuration":15,"maxDuration":120,"required":[],"forbidden":[],"hashtags":[],"materialsNeeded":[],"cta":"","summary":""} ' +
+      'Isi sesuai brief, jangan mengarang. Teks brief: ' + $('brief').value.trim()}];
+    for(const f of briefMateri){
+      if(f.type.startsWith('image/')){
+        content.push({type:'image_url', image_url:{url: await fileToDataUrl(f)}});
+      }else if(f.type.startsWith('text/') || /\.(txt|md)$/i.test(f.name)){
+        content.push({type:'text', text:'Isi file ' + f.name + ': ' + await f.text()});
+      }else{
+        content.push({type:'text', text:'Ada file brief bernama ' + f.name + ' (' + f.type + '), isinya dibaca server nanti.'});
+      }
+    }
+    const r = await fetch(OR + '/chat/completions', {
+      method:'POST', headers: headers(),
+      body: JSON.stringify({model: $('model').value, messages:[{role:'user', content}], temperature:0.1})
+    });
     const data = await r.json();
-    if(!r.ok) throw new Error(data.error || 'Brief gagal dibaca.');
-    rules = data.rules;
+    if(!r.ok) throw new Error(data.error?.message || 'AI gagal membaca brief');
+    rules = JSON.parse(data.choices[0].message.content.replace(/```json|```/g,'').trim());
     $('rules').style.display = 'block';
     $('rules').innerHTML =
       `<b>Aturan yang AI tangkap:</b><br>` +
@@ -198,16 +224,16 @@ $('readBrief').onclick = async () => {
       `Wajib ada: ${gabung(rules.required, ', ') || '-'}<br>` +
       `Dilarang: ${gabung(rules.forbidden, ', ') || '-'}<br>` +
       `Hashtag: ${gabung(rules.hashtags, ' ') || '-'}<br>` +
-      `Materi yang dibutuhkan: ${gabung(rules.materialsNeeded, ', ') || 'video utama'}`;
+      `Materi yang dibutuhkan: ${gabung(rules.materialsNeeded, ', ') || 'video utama'}<br>` +
+      `${esc(rules.summary || '')}`;
     statusEl.textContent = 'Brief kebaca. Sekarang masukin semua materinya.';
   }catch(e){ statusEl.textContent = 'Error: ' + e.message; }
   $('readBrief').disabled = false;
 };
 
 $('copyCaption').onclick = async () => {
-  try{
-    await navigator.clipboard.writeText($('caption').value);
-  }catch(e){
+  try{ await navigator.clipboard.writeText($('caption').value); }
+  catch(e){
     $('caption').select();
     if(!document.execCommand('copy')) return alert('Gagal copy. Salin manual teks yang sudah dipilih.');
   }
@@ -225,59 +251,16 @@ function resetHasil(){
   $('checks').innerHTML = '';
 }
 
-$('run').onclick = async () => {
+$('run').onclick = () => {
   if(!keyInput.value.trim()) return alert('Isi API key dulu.');
-  if($('brief').value.trim().length < 10 && !briefMateri.length)
-    return alert('Masukin brief dulu di Langkah 1.');
+  if(!rules) return alert('Tap AI Baca Brief dulu di Langkah 1, biar aturannya jelas.');
   if(!materi.length) return alert('Masukin materi dulu di Langkah 2, jenis apa pun boleh.');
-
-  $('run').disabled = true;
   resetHasil();
-  statusEl.textContent = 'Upload brief dan ' + materi.length + ' materi, AI memilah dan mencari potongan sesuai brief...';
-
-  const form = briefForm();
-  materi.forEach(f => form.append('files', f));
-  form.append('rules', JSON.stringify(rules || {}));
-
-  try{
-    const r = await fetch('/api/jobs', {method:'POST', body:form, headers: authHeaders()});
-    const job = await r.json();
-    if(!r.ok) throw new Error(job.error || 'Gagal membuat job.');
-    poll(job.id);
-  }catch(e){
-    statusEl.textContent = 'Error: ' + e.message;
-    $('run').disabled = false;
-  }
+  statusEl.textContent =
+    'Brief kebaca dan ' + materi.length + ' materi siap:\n' +
+    materi.map(f => icon(f) + ' ' + f.name).join('\n') +
+    '\n\nMesin potong videonya tahap berikutnya, server belum disambungkan.';
 };
-
-async function poll(id){
-  try{
-    const r = await fetch('/api/jobs/' + encodeURIComponent(id), {headers: authHeaders()});
-    const job = await r.json();
-    if(!r.ok){
-      statusEl.textContent = 'Error: ' + (job.error || r.status);
-      $('run').disabled = false;
-      return;
-    }
-    statusEl.textContent = job.message || job.status;
-    if(job.status === 'done'){
-      $('preview').src = job.videoUrl;
-      $('preview').style.display = 'block';
-      $('caption').value = job.caption || '';
-      $('checks').innerHTML = (job.checks || []).map(c =>
-        `${c.ok ? '✅' : '❌'} ${esc(c.label)}`).join('<br>');
-      $('download').href = job.videoUrl;
-      $('download').style.display = 'block';
-      $('run').disabled = false;
-      return;
-    }
-    if(job.status === 'error'){ $('run').disabled = false; return; }
-    setTimeout(()=>poll(id), 3000);
-  }catch(e){
-    statusEl.textContent = 'Koneksi putus, mencoba lagi...';
-    setTimeout(()=>poll(id), 4000);
-  }
-}
 </script>
 </body>
 </html>
