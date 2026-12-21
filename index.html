@@ -99,6 +99,7 @@ keyInput.value = localStorage.getItem('openrouter_key') || '';
 let rules = null, briefMateri = [], materi = [];
 
 const OR = 'https://openrouter.ai/api/v1';
+const SERVER = 'https://klip30detikid-production.up.railway.app';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const gabung = (a, p) => esc([].concat(a || []).join(p));
 
@@ -168,7 +169,6 @@ function fileToDataUrl(f){
   return new Promise((res,rej) => { const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(f); });
 }
 
-// Ambil gambar dari video brief, biar AI bisa baca teks di layarnya
 function ambilFrameVideo(file, jumlah = 10){
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
@@ -262,15 +262,57 @@ function resetHasil(){
   $('caption').value = ''; $('checks').innerHTML = '';
 }
 
-$('run').onclick = () => {
+$('run').onclick = async () => {
   if(!keyInput.value.trim()) return alert('Isi API key dulu.');
+  if(!$('model').value) return alert('Modelnya belum termuat. Tap Simpan dan Cek Saldo dulu.');
   if(!rules) return alert('Tap AI Baca Brief dulu di Langkah 1.');
   if(!materi.length) return alert('Masukin materi dulu di Langkah 2, jenis apa pun boleh.');
+
   resetHasil();
-  statusEl.textContent =
-    'Brief kebaca dan ' + materi.length + ' materi siap:\n' +
-    materi.map(f => icon(f) + ' ' + f.name).join('\n') +
-    '\n\nMesin potong videonya tahap berikutnya, server belum disambungkan.';
+  $('run').disabled = true;
+  const totalMB = (materi.reduce((a,f) => a + f.size, 0) / 1048576).toFixed(1);
+  statusEl.textContent = 'Mengupload ' + materi.length + ' materi (' + totalMB + ' MB) ke server...\nJangan tutup halaman ini.';
+
+  try{
+    const form = new FormData();
+    materi.forEach(f => form.append('files', f));
+    form.append('rules', JSON.stringify(rules));
+    form.append('brief', ($('brief').value.trim() + '\n' + (rules.summary || '')).trim());
+    form.append('model', $('model').value);
+
+    const r = await fetch(SERVER + '/jobs', {
+      method: 'POST',
+      headers: {'x-openrouter-key': keyInput.value.trim()},
+      body: form
+    });
+    const data = await r.json();
+    if(!r.ok) throw new Error(data.error || 'Server menolak upload');
+
+    statusEl.textContent = 'Materi sampai di server. Mulai diproses...';
+    while(true){
+      await new Promise(res => setTimeout(res, 3000));
+      const jr = await fetch(SERVER + '/jobs/' + data.id);
+      const job = await jr.json();
+      if(!jr.ok) throw new Error(job.error || 'Job hilang dari server');
+      statusEl.textContent = job.status + ' (' + (job.progress || 0) + '%)';
+      if(job.error) throw new Error(job.error);
+      if(job.done){
+        const url = SERVER + '/jobs/' + data.id + '/video';
+        $('preview').src = url;
+        $('preview').style.display = 'block';
+        $('download').href = url;
+        $('download').style.display = 'block';
+        $('caption').value = job.caption || '';
+        $('checks').innerHTML = (job.checks || []).map(c => '✅ ' + esc(c)).join('<br>') +
+          (job.hook ? '<br>🎯 Hook: ' + esc(job.hook) : '');
+        statusEl.textContent = 'Selesai. Video ' + (job.duration || '?') + ' detik, cek hasilnya di bawah.';
+        break;
+      }
+    }
+  }catch(e){
+    statusEl.textContent = 'Error: ' + e.message;
+  }
+  $('run').disabled = false;
 };
 </script>
 </body>
