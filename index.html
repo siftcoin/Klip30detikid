@@ -262,6 +262,20 @@ function resetHasil(){
   $('caption').value = ''; $('checks').innerHTML = '';
 }
 
+async function kirimPotongan(url, blob){
+  for(let coba = 1; coba <= 8; coba++){
+    try{
+      const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/octet-stream'}, body: blob});
+      if(!r.ok) throw new Error('Server menolak potongan: ' + r.status);
+      return;
+    }catch(e){
+      if(coba === 8) throw new Error('Upload putus terus. Cek sinyal lalu coba lagi.');
+      statusEl.textContent += '\nKoneksi putus, ngulang potongan ini (' + coba + '/8)...';
+      await new Promise(res => setTimeout(res, 3000));
+    }
+  }
+}
+
 $('run').onclick = async () => {
   if(!keyInput.value.trim()) return alert('Isi API key dulu.');
   if(!$('model').value) return alert('Modelnya belum termuat. Tap Simpan dan Cek Saldo dulu.');
@@ -270,34 +284,51 @@ $('run').onclick = async () => {
 
   resetHasil();
   $('run').disabled = true;
-  const totalMB = (materi.reduce((a,f) => a + f.size, 0) / 1048576).toFixed(1);
-  statusEl.textContent = 'Mengupload ' + materi.length + ' materi (' + totalMB + ' MB) ke server...\nJangan tutup halaman ini.';
+  const total = materi.reduce((a,f) => a + f.size, 0);
+  let terkirim = 0;
 
   try{
-    const form = new FormData();
-    materi.forEach(f => form.append('files', f));
-    form.append('rules', JSON.stringify(rules));
-    form.append('brief', ($('brief').value.trim() + '\n' + (rules.summary || '')).trim());
-    form.append('model', $('model').value);
+    const init = await fetch(SERVER + '/jobs/init', {method:'POST'});
+    const { id } = await init.json();
+    if(!id) throw new Error('Server belum siap, tunggu deploy selesai lalu coba lagi.');
 
-    const r = await fetch(SERVER + '/jobs', {
-      method: 'POST',
-      headers: {'x-openrouter-key': keyInput.value.trim()},
-      body: form
+    const POTONG = 4 * 1024 * 1024;
+    for(let i = 0; i < materi.length; i++){
+      const f = materi[i];
+      for(let awal = 0; awal < f.size; awal += POTONG){
+        const blob = f.slice(awal, Math.min(awal + POTONG, f.size));
+        await kirimPotongan(
+          SERVER + '/jobs/' + id + '/chunk?file=' + i + (awal === 0 ? '&first=1' : ''), blob);
+        terkirim += blob.size;
+        statusEl.textContent =
+          'Mengupload materi ' + (i + 1) + '/' + materi.length + ': ' + f.name + '\n' +
+          (terkirim / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB (' +
+          Math.round(terkirim / total * 100) + '%)\nJangan tutup halaman ini.';
+      }
+    }
+
+    statusEl.textContent = 'Upload selesai. Server mulai memproses...';
+    const start = await fetch(SERVER + '/jobs/' + id + '/start', {
+      method:'POST',
+      headers:{'Content-Type':'application/json', 'x-openrouter-key': keyInput.value.trim()},
+      body: JSON.stringify({
+        model: $('model').value,
+        rules,
+        brief: ($('brief').value.trim() + '\n' + (rules.summary || '')).trim(),
+        files: materi.map(f => ({name: f.name, type: f.type}))
+      })
     });
-    const data = await r.json();
-    if(!r.ok) throw new Error(data.error || 'Server menolak upload');
+    if(!start.ok) throw new Error((await start.json()).error || 'Server gagal memulai');
 
-    statusEl.textContent = 'Materi sampai di server. Mulai diproses...';
     while(true){
       await new Promise(res => setTimeout(res, 3000));
-      const jr = await fetch(SERVER + '/jobs/' + data.id);
+      const jr = await fetch(SERVER + '/jobs/' + id);
       const job = await jr.json();
       if(!jr.ok) throw new Error(job.error || 'Job hilang dari server');
       statusEl.textContent = job.status + ' (' + (job.progress || 0) + '%)';
       if(job.error) throw new Error(job.error);
       if(job.done){
-        const url = SERVER + '/jobs/' + data.id + '/video';
+        const url = SERVER + '/jobs/' + id + '/video';
         $('preview').src = url;
         $('preview').style.display = 'block';
         $('download').href = url;
@@ -305,7 +336,7 @@ $('run').onclick = async () => {
         $('caption').value = job.caption || '';
         $('checks').innerHTML = (job.checks || []).map(c => '✅ ' + esc(c)).join('<br>') +
           (job.hook ? '<br>🎯 Hook: ' + esc(job.hook) : '');
-        statusEl.textContent = 'Selesai. Video ' + (job.duration || '?') + ' detik, cek hasilnya di bawah.';
+        statusEl.textContent = 'Selesai. Video ' + (job.duration || '?') + ' detik, cek hasilnya di bawah, langsung download.';
         break;
       }
     }
