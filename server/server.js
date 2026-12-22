@@ -81,6 +81,76 @@ function bungkus(teks, maks) {
   return baris.join('\\N');
 }
 
+async function tambahJudulMusik(dir, main, judul, nama, durMain, fotoDari) {
+  const foto = path.join(dir, 'foto.jpg');
+  await ff(['-ss', String(fotoDari.time), '-i', fotoDari.file, '-frames:v', '1',
+    '-vf', 'scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280',
+    '-q:v', '3', foto]);
+
+  const judulAss = path.join(dir, 'judul.ass');
+  const dialog = [];
+  if (nama) dialog.push(`Dialogue: 0,0:00:00.00,0:00:02.50,Nama,,0,0,0,,{\\pos(50,800)}${nama.replace(/[{}]/g, '')}`);
+  if (judul) dialog.push(`Dialogue: 0,0:00:00.00,0:00:02.50,Judul,,0,0,0,,{\\pos(360,980)}${bungkus(judul, 30)}`);
+  fs.writeFileSync(judulAss,
+    `[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n\n` +
+    `[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n` +
+    `Style: Nama,DejaVu Sans,30,&H00FFFFFF,&H00FFFFFF,&H000000C8,&H000000C8,-1,0,0,0,100,100,0,0,3,10,0,4,40,40,40,1\n` +
+    `Style: Judul,DejaVu Sans,42,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,22,0,5,50,50,50,1\n\n` +
+    `[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n` +
+    dialog.join('\n'));
+
+  const intro = path.join(dir, 'intro.mp4');
+  await ff(['-loop', '1', '-t', '2.5', '-i', foto,
+    '-f', 'lavfi', '-t', '2.5', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000',
+    '-filter_complex', `[0:v]fps=30,setsar=1,ass=${judulAss}[v]`,
+    '-map', '[v]', '-map', '1:a',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+    '-c:a', 'aac', '-b:a', '128k', intro]);
+
+  const durTotal = durMain + 2.5;
+  const rumus = '0.30*sin(2*PI*(if(lt(mod(t,8),2),220,if(lt(mod(t,8),4),174.61,if(lt(mod(t,8),6),261.63,196))))*t)'
+    + '+0.18*sin(2*PI*(if(lt(mod(t,8),2),329.63,if(lt(mod(t,8),4),261.63,if(lt(mod(t,8),6),392,293.66))))*t)'
+    + '+0.10*sin(2*PI*2*(if(lt(mod(t,8),2),220,if(lt(mod(t,8),4),174.61,if(lt(mod(t,8),6),261.63,196))))*t)';
+  const musik = 'aevalsrc=' + rumus.replace(/,/g, '\\,') + `:s=48000:d=${durTotal.toFixed(1)}`;
+  const hasil = path.join(dir, 'hasil.mp4');
+  await ff(['-i', intro, '-i', main, '-f', 'lavfi', '-i', musik,
+    '-filter_complex',
+    `[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][suara];` +
+    `[2:a]aresample=48000,pan=stereo|c0=c0|c1=c0,lowpass=f=1200,volume=0.55,afade=t=out:st=${Math.max(0, durTotal - 2).toFixed(1)}:d=2[mus];` +
+    `[suara][mus]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]`,
+    '-map', '[v]', '-map', '[a]',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', hasil]);
+  return hasil;
+}
+
+app.get('/test-render', async (req, res) => {
+  try {
+    const dir = path.join('/tmp/test', Date.now().toString(36));
+    fs.mkdirSync(dir, { recursive: true });
+    const sumber = path.join(dir, 'sumber.mp4');
+    await ff(['-f', 'lavfi', '-i', 'testsrc2=s=1280x720:d=5:r=30',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:d=5',
+      '-filter_complex', '[1:a]aresample=48000,pan=stereo|c0=c0|c1=c0,volume=0.2[a]',
+      '-map', '0:v', '-map', '[a]',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-b:a', '128k', sumber]);
+    const main = path.join(dir, 'main.mp4');
+    await ff(['-i', sumber, '-filter_complex',
+      '[0:v]split=2[bg][fg];' +
+      '[bg]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,gblur=sigma=25[blur];' +
+      '[fg]scale=720:1280:force_original_aspect_ratio=decrease[fit];' +
+      '[blur][fit]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1[v]',
+      '-map', '[v]', '-map', '0:a',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', '-b:a', '128k', main]);
+    const hasil = await tambahJudulMusik(dir, main,
+      'Bevan Pramudito ungkap cara diversifikasi aset lewat fitur Mobee',
+      'Bevan Pramudito', 5, { file: sumber, time: 0.5 });
+    res.download(hasil, 'tes-judul-musik.mp4');
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 async function processJob(job, key, model, rules, brief) {
   const set = (status, progress) => { job.status = status; job.progress = progress; };
   try {
@@ -139,15 +209,17 @@ async function processJob(job, key, model, rules, brief) {
       `Jangan bikin klip pendek, manfaatkan durasi maksimal yang diizinkan brief, ` +
       `gabungkan beberapa potongan dari beberapa file kalau perlu supaya mencapai target. ` +
       `Hook kuat di awal, gambar pembuka harus menarik, sesuai semua aturan brief, hindari kata terlarang. ` +
-      `WAJIB: potongan terakhir harus berakhir di akhir kalimat yang selesai, jangan menggantung di tengah kalimat. ` +
+      `WAJIB: potongan terakhir harus berakhir di akhir kalimat yang selesai dan kalau ada CTA penutup di materi, masukkan. Jangan menggantung. ` +
       `Nama aplikasi ditulis Mobee, kata entrepreneur dan crypto ejaannya yang benar. ` +
       `Buat judul pembuka gaya clipper: satu kalimat pendek yang bikin penasaran, maksimal 12 kata, ` +
-      `menyebut nama orangnya dan hal menarik dari klip ini, contoh gaya: "entrepreneur, investor, dan crypto sukses di usia 21 tahun lewat Mobee". ` +
+      `menyebut nama orangnya dan hal menarik dari klip ini. ` +
       `Tentukan nama orang di video dari brief atau transkrip, kalau tidak ketemu kosongkan. ` +
+      `Pilih juga foto pembuka: dari gambar-gambar tadi, pilih satu yang wajah orangnya paling jelas, ` +
+      `menghadap kamera, tidak buram, tidak lagi pegang HP menutupi wajah. Isi fotoFile dan fotoDetik sesuai label gambar itu. ` +
       `Tentukan useSubtitle: true HANYA kalau brief secara eksplisit menyuruh ada subtitle, teks, tulisan, atau text overlay DI DALAM video. ` +
       `Caption untuk posting, hashtag, dan CTA di caption BUKAN perintah text di video, itu useSubtitle false. ` +
       `Kalau brief tidak menyebut text di video sama sekali, useSubtitle false. ` +
-      `Balas HANYA JSON: {"segments":[{"file":0,"start":0,"end":60},{"file":1,"start":0,"end":55}],"useSubtitle":false,"nama":"nama orangnya","judul":"judul pembuka maksimal 12 kata","visual":"jelaskan singkat apa yang terlihat di potongan pilihanmu dan kenapa sesuai brief","hook":"teks hook pendek","caption":"caption siap posting termasuk hashtag wajib"}` }];
+      `Balas HANYA JSON: {"segments":[{"file":0,"start":0,"end":60},{"file":1,"start":0,"end":55}],"useSubtitle":false,"nama":"nama orangnya","judul":"judul pembuka maksimal 12 kata","fotoFile":0,"fotoDetik":30,"visual":"jelaskan singkat apa yang terlihat di potongan pilihanmu dan kenapa sesuai brief","hook":"teks hook pendek","caption":"caption siap posting termasuk hashtag wajib"}` }];
     for (const f of frames) {
       content.push({ type: 'text', text: `Gambar file ${f.file} detik ${f.time}:` });
       content.push({ type: 'image_url', image_url: { url: f.url } });
@@ -213,46 +285,14 @@ async function processJob(job, key, model, rules, brief) {
     set('Membuat judul pembuka dan musik latar', 88);
     const judul = koreksi((plan.judul || plan.hook || '').trim());
     const nama = (plan.nama || '').trim();
-    const foto = path.join(job.dir, 'foto.jpg');
-    await ff(['-ss', '0.5', '-i', main, '-frames:v', '1', '-q:v', '3', foto]);
-
-    const judulAss = path.join(job.dir, 'judul.ass');
-    const dialog = [];
-    if (nama) dialog.push(`Dialogue: 0,0:00:00.00,0:00:02.50,Nama,,0,0,0,,{\\pos(70,600)}${nama.replace(/[{}]/g, '')}`);
-    if (judul) dialog.push(`Dialogue: 0,0:00:00.00,0:00:02.50,Judul,,0,0,0,,{\\pos(360,760)}${bungkus(judul, 30)}`);
-    fs.writeFileSync(judulAss,
-      `[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n\n` +
-      `[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n` +
-      `Style: Nama,DejaVu Sans,30,&H00FFFFFF,&H00FFFFFF,&H000000C8,&H000000C8,-1,0,0,0,100,100,0,0,3,10,0,4,40,40,40,1\n` +
-      `Style: Judul,DejaVu Sans,42,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,22,0,5,50,50,50,1\n\n` +
-      `[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n` +
-      dialog.join('\n'));
-
-    const intro = path.join(job.dir, 'intro.mp4');
-    await ff(['-loop', '1', '-t', '2.5', '-i', foto,
-      '-f', 'lavfi', '-t', '2.5', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000',
-      '-filter_complex', `[0:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=30,setsar=1,ass=${judulAss}[v]`,
-      '-map', '[v]', '-map', '1:a',
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-      '-c:a', 'aac', '-b:a', '128k', intro]);
-
-    const durTotal = total + 2.5;
-    const rumus = '0.10*sin(2*PI*(if(lt(mod(t,8),2),220,if(lt(mod(t,8),4),174.61,if(lt(mod(t,8),6),261.63,196))))*t)'
-      + '+0.06*sin(2*PI*(if(lt(mod(t,8),2),329.63,if(lt(mod(t,8),4),261.63,if(lt(mod(t,8),6),392,293.66))))*t)';
-    const musik = 'aevalsrc=' + rumus.replace(/,/g, '\\,') + `:s=48000:d=${durTotal.toFixed(1)}`;
-    job.output = path.join(job.dir, 'hasil.mp4');
-    await ff(['-i', intro, '-i', main, '-f', 'lavfi', '-i', musik,
-      '-filter_complex',
-      `[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][suara];` +
-      `[2:a]aresample=48000,pan=stereo|c0=c0|c1=c0,lowpass=f=900,volume=0.45,afade=t=out:st=${Math.max(0, durTotal - 2).toFixed(1)}:d=2[mus];` +
-      `[suara][mus]amix=inputs=2:duration=first:dropout_transition=0[a]`,
-      '-map', '[v]', '-map', '[a]',
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-      '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', job.output]);
+    const fotoDari = videos[plan.fotoFile]
+      ? { file: videos[plan.fotoFile].path, time: plan.fotoDetik || 0.5 }
+      : { file: videos[segs[0].file].path, time: segs[0].start + 0.5 };
+    job.output = await tambahJudulMusik(job.dir, main, judul, nama, total, fotoDari);
 
     job.caption = koreksi(plan.caption || '');
     job.hook = judul;
-    job.duration = Math.round(durTotal);
+    job.duration = Math.round(total + 2.5);
     job.checks = [
       `Durasi ${job.duration} detik, aturan ${minD}-${maxD}: ${job.duration >= minD && job.duration <= maxD ? 'lolos' : 'gagal'}`,
       `Format 720x1280 (9:16), video utuh tidak dipotong: lolos`,
