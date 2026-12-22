@@ -62,6 +62,18 @@ function assTime(s) {
   return `${h}:${String(m).padStart(2, '0')}:${sec}`;
 }
 
+function bungkus(teks, maks) {
+  const kata = teks.replace(/[{}]/g, '').split(/\s+/).filter(Boolean);
+  const baris = [];
+  let kini = '';
+  for (const k of kata) {
+    if ((kini + ' ' + k).trim().length > maks && kini) { baris.push(kini); kini = k; }
+    else kini = (kini + ' ' + k).trim();
+  }
+  if (kini) baris.push(kini);
+  return baris.join('\\N');
+}
+
 async function processJob(job, key, model, rules, brief) {
   const set = (status, progress) => { job.status = status; job.progress = progress; };
   try {
@@ -84,7 +96,6 @@ async function processJob(job, key, model, rules, brief) {
     }
     if (!chunks.length) throw new Error('Tidak ada suara yang bisa ditranskrip dari materi');
 
-    // Ambil gambar dari video biar AI bisa lihat, bukan cuma dengar
     set('Mengambil gambar dari video materi', 48);
     const totalDurasi = videos.reduce((a, v) => a + (v.info?.duration || 0), 0);
     const jeda = Math.max(15, Math.ceil(totalDurasi / 80 / 5) * 5);
@@ -105,7 +116,7 @@ async function processJob(job, key, model, rules, brief) {
 
     set('AI melihat video dan memilih potongan sesuai brief', 55);
     const minD = rules.minDuration || 15, maxD = rules.maxDuration || 120;
-    const target = Math.max(minD, maxD - 5);
+    const target = Math.max(minD, maxD - 8);
     const content = [{ type: 'text', text:
       `Kamu editor clipper video. Brief: ${brief}\nAturan: ${JSON.stringify(rules)}\n` +
       `Transkrip materi per potongan (file = nomor video, start/end = detik):\n` +
@@ -117,16 +128,19 @@ async function processJob(job, key, model, rules, brief) {
       `Kalau brief melarang hal visual tertentu, hindari detik yang gambarnya menunjukkan itu. ` +
       `Hindari potongan yang gambarnya buram, gelap, atau tidak ada subjek jelas. ` +
       `Pilih potongan berurutan yang membentuk satu klip utuh SEPANJANG MUNGKIN sesuai brief, ` +
-      `target sekitar ${target} detik, wajib di antara ${minD}-${maxD} detik dan JANGAN melebihi ${maxD} detik. ` +
+      `target sekitar ${target} detik, wajib di antara ${minD}-${maxD - 3} detik karena nanti ditambah judul pembuka 2,5 detik. ` +
       `Jangan bikin klip pendek, manfaatkan durasi maksimal yang diizinkan brief, ` +
       `gabungkan beberapa potongan dari beberapa file kalau perlu supaya mencapai target. ` +
       `Hook kuat di awal, gambar pembuka harus menarik, sesuai semua aturan brief, hindari kata terlarang. ` +
       `WAJIB: potongan terakhir harus berakhir di akhir kalimat yang selesai, jangan menggantung di tengah kalimat. ` +
-      `Nama aplikasi ditulis Mobee. ` +
+      `Nama aplikasi ditulis Mobee, kata entrepreneur dan crypto ejaannya yang benar. ` +
+      `Buat judul pembuka gaya clipper: satu kalimat pendek yang bikin penasaran, maksimal 12 kata, ` +
+      `menyebut nama orangnya dan hal menarik dari klip ini, contoh gaya: "entrepreneur, investor, dan crypto sukses di usia 21 tahun lewat Mobee". ` +
+      `Tentukan nama orang di video dari brief atau transkrip, kalau tidak ketemu kosongkan. ` +
       `Tentukan useSubtitle: true HANYA kalau brief secara eksplisit menyuruh ada subtitle, teks, tulisan, atau text overlay DI DALAM video. ` +
       `Caption untuk posting, hashtag, dan CTA di caption BUKAN perintah text di video, itu useSubtitle false. ` +
       `Kalau brief tidak menyebut text di video sama sekali, useSubtitle false. ` +
-      `Balas HANYA JSON: {"segments":[{"file":0,"start":0,"end":60},{"file":1,"start":0,"end":55}],"useSubtitle":false,"visual":"jelaskan singkat apa yang terlihat di potongan pilihanmu dan kenapa sesuai brief","hook":"teks hook pendek","caption":"caption siap posting termasuk hashtag wajib"}` }];
+      `Balas HANYA JSON: {"segments":[{"file":0,"start":0,"end":60},{"file":1,"start":0,"end":55}],"useSubtitle":false,"nama":"nama orangnya","judul":"judul pembuka maksimal 12 kata","visual":"jelaskan singkat apa yang terlihat di potongan pilihanmu dan kenapa sesuai brief","hook":"teks hook pendek","caption":"caption siap posting termasuk hashtag wajib"}` }];
     for (const f of frames) {
       content.push({ type: 'text', text: `Gambar file ${f.file} detik ${f.time}:` });
       content.push({ type: 'image_url', image_url: { url: f.url } });
@@ -136,7 +150,7 @@ async function processJob(job, key, model, rules, brief) {
     const segs = (plan.segments || []).filter(s => videos[s.file] && s.end > s.start);
     if (!segs.length) throw new Error('AI tidak menemukan potongan yang cocok');
     const total = segs.reduce((a, s) => a + (s.end - s.start), 0);
-    if (total < minD || total > maxD) throw new Error(`Durasi pilihan AI ${Math.round(total)} detik, di luar aturan ${minD}-${maxD}`);
+    if (total + 2.5 < minD || total + 2.5 > maxD) throw new Error(`Durasi pilihan AI ${Math.round(total + 2.5)} detik, di luar aturan ${minD}-${maxD}`);
 
     const pakaiText = plan.useSubtitle === true;
     const lines = [];
@@ -172,7 +186,10 @@ async function processJob(job, key, model, rules, brief) {
     const inputs = [], filters = [];
     segs.forEach((s, i) => {
       inputs.push('-ss', String(s.start), '-to', String(s.end), '-i', videos[s.file].path);
-      filters.push(`[${i}:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=30,setsar=1[v${i}]`);
+      filters.push(`[${i}:v]split=2[bg${i}][fg${i}]`);
+      filters.push(`[bg${i}]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,gblur=sigma=25[blur${i}]`);
+      filters.push(`[fg${i}]scale=720:1280:force_original_aspect_ratio=decrease[fit${i}]`);
+      filters.push(`[blur${i}][fit${i}]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1[v${i}]`);
       if (videos[s.file].info.hasAudio) filters.push(`[${i}:a]aresample=48000,pan=stereo|c0=c0|c1=c0[a${i}]`);
       else filters.push(`anullsrc=channel_layout=stereo:sample_rate=48000,atrim=0:${s.end - s.start}[a${i}]`);
     });
@@ -180,18 +197,60 @@ async function processJob(job, key, model, rules, brief) {
     if (pakaiText && lines.length) filters.push(`[vout]ass=${ass}[vfinal]`);
     else filters.push(`[vout]null[vfinal]`);
 
-    job.output = path.join(job.dir, 'hasil.mp4');
+    const main = path.join(job.dir, 'main.mp4');
     await ff([...inputs, '-filter_complex', filters.join(';'),
       '-map', '[vfinal]', '-map', '[aout]',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+      '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', main]);
+
+    // Judul pembuka gaya clipper: foto diam + label merah nama + kotak putih judul
+    set('Membuat judul pembuka dan musik latar', 88);
+    const judul = koreksi((plan.judul || plan.hook || '').trim());
+    const nama = (plan.nama || '').trim();
+    const foto = path.join(job.dir, 'foto.jpg');
+    await ff(['-ss', '0.5', '-i', main, '-frames:v', '1', '-q:v', '3', foto]);
+
+    const judulAss = path.join(job.dir, 'judul.ass');
+    const dialog = [];
+    if (nama) dialog.push(`Dialogue: 0,0:00:00.00,0:00:02.50,Nama,,0,0,0,,{\\pos(70,600)}${nama.replace(/[{}]/g, '')}`);
+    if (judul) dialog.push(`Dialogue: 0,0:00:00.00,0:00:02.50,Judul,,0,0,0,,{\\pos(360,760)}${bungkus(judul, 30)}`);
+    fs.writeFileSync(judulAss,
+      `[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n\n` +
+      `[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n` +
+      `Style: Nama,DejaVu Sans,30,&H00FFFFFF,&H00FFFFFF,&H000000C8,&H000000C8,-1,0,0,0,100,100,0,0,3,10,0,4,40,40,40,1\n` +
+      `Style: Judul,DejaVu Sans,42,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,22,0,5,50,50,50,1\n\n` +
+      `[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n` +
+      dialog.join('\n'));
+
+    const intro = path.join(job.dir, 'intro.mp4');
+    await ff(['-loop', '1', '-t', '2.5', '-i', foto,
+      '-f', 'lavfi', '-t', '2.5', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000',
+      '-filter_complex', `[0:v]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=30,setsar=1,ass=${judulAss}[v]`,
+      '-map', '[v]', '-map', '1:a',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+      '-c:a', 'aac', '-b:a', '128k', intro]);
+
+    // Gabung intro + video + musik latar pelan
+    const durTotal = total + 2.5;
+    const musik = `aevalsrc=0.10*sin(2*PI*(if(lt(mod(t,8),2),220,if(lt(mod(t,8),4),174.61,if(lt(mod(t,8),6),261.63,196))))*t)+0.06*sin(2*PI*(if(lt(mod(t,8),2),329.63,if(lt(mod(t,8),4),261.63,if(lt(mod(t,8),6),392,293.66))))*t):s=48000:d=${durTotal.toFixed(1)}`;
+    job.output = path.join(job.dir, 'hasil.mp4');
+    await ff(['-i', intro, '-i', main, '-f', 'lavfi', '-i', musik,
+      '-filter_complex',
+      `[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][suara];` +
+      `[2:a]lowpass=f=900,volume=0.45,afade=t=out:st=${Math.max(0, durTotal - 2).toFixed(1)}:d=2[mus];` +
+      `[suara][mus]amix=inputs=2:duration=first:dropout_transition=0[a]`,
+      '-map', '[v]', '-map', '[a]',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
       '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', job.output]);
 
     job.caption = koreksi(plan.caption || '');
-    job.hook = plan.hook || '';
-    job.duration = Math.round(total);
+    job.hook = judul;
+    job.duration = Math.round(durTotal);
     job.checks = [
       `Durasi ${job.duration} detik, aturan ${minD}-${maxD}: ${job.duration >= minD && job.duration <= maxD ? 'lolos' : 'gagal'}`,
-      `Format 720x1280 (9:16): lolos`,
+      `Format 720x1280 (9:16), video utuh tidak dipotong: lolos`,
+      `Judul pembuka: ${judul || 'tidak ada'}`,
+      `Musik latar: ada, pelan di bawah suara`,
       pakaiText ? `Text di video: ada, sesuai perintah brief` : `Text di video: tidak ada, brief tidak menyuruh`,
       `AI melihat ${frames.length} gambar dari materi`,
       plan.visual ? `Yang AI lihat: ${plan.visual}` : ''
