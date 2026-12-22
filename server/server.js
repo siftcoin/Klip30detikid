@@ -17,7 +17,14 @@ const upload = multer({ dest: '/tmp/uploads', limits: { fileSize: 600 * 1024 * 1
 
 app.get('/', (req, res) => res.json({ ok: true, app: 'Klip30Detik server' }));
 
-function ff(args) { return run('ffmpeg', ['-y', ...args], { maxBuffer: 1024 * 1024 * 32 }); }
+async function ff(args) {
+  try {
+    return await run('ffmpeg', ['-y', ...args], { maxBuffer: 1024 * 1024 * 32 });
+  } catch (e) {
+    const baris = String(e.stderr || e.message).trim().split('\n').filter(Boolean);
+    throw new Error('ffmpeg: ' + baris.slice(-3).join(' | ').slice(0, 400));
+  }
+}
 
 async function probe(file) {
   const { stdout } = await run('ffprobe', ['-v', 'error', '-show_entries',
@@ -203,7 +210,6 @@ async function processJob(job, key, model, rules, brief) {
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
       '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', main]);
 
-    // Judul pembuka gaya clipper: foto diam + label merah nama + kotak putih judul
     set('Membuat judul pembuka dan musik latar', 88);
     const judul = koreksi((plan.judul || plan.hook || '').trim());
     const nama = (plan.nama || '').trim();
@@ -230,14 +236,15 @@ async function processJob(job, key, model, rules, brief) {
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
       '-c:a', 'aac', '-b:a', '128k', intro]);
 
-    // Gabung intro + video + musik latar pelan
     const durTotal = total + 2.5;
-    const musik = `aevalsrc=0.10*sin(2*PI*(if(lt(mod(t,8),2),220,if(lt(mod(t,8),4),174.61,if(lt(mod(t,8),6),261.63,196))))*t)+0.06*sin(2*PI*(if(lt(mod(t,8),2),329.63,if(lt(mod(t,8),4),261.63,if(lt(mod(t,8),6),392,293.66))))*t):s=48000:d=${durTotal.toFixed(1)}`;
+    const rumus = '0.10*sin(2*PI*(if(lt(mod(t,8),2),220,if(lt(mod(t,8),4),174.61,if(lt(mod(t,8),6),261.63,196))))*t)'
+      + '+0.06*sin(2*PI*(if(lt(mod(t,8),2),329.63,if(lt(mod(t,8),4),261.63,if(lt(mod(t,8),6),392,293.66))))*t)';
+    const musik = 'aevalsrc=' + rumus.replace(/,/g, '\\,') + `:s=48000:d=${durTotal.toFixed(1)}`;
     job.output = path.join(job.dir, 'hasil.mp4');
     await ff(['-i', intro, '-i', main, '-f', 'lavfi', '-i', musik,
       '-filter_complex',
       `[0:v][0:a][1:v][1:a]concat=n=2:v=1:a=1[v][suara];` +
-      `[2:a]lowpass=f=900,volume=0.45,afade=t=out:st=${Math.max(0, durTotal - 2).toFixed(1)}:d=2[mus];` +
+      `[2:a]aresample=48000,pan=stereo|c0=c0|c1=c0,lowpass=f=900,volume=0.45,afade=t=out:st=${Math.max(0, durTotal - 2).toFixed(1)}:d=2[mus];` +
       `[suara][mus]amix=inputs=2:duration=first:dropout_transition=0[a]`,
       '-map', '[v]', '-map', '[a]',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
